@@ -254,3 +254,77 @@ func TestControllerDoesNotPruneForgedOwnershipKeys(t *testing.T) {
 		t.Fatal("cleanup deleted a foreign key or retained valid owned orphans")
 	}
 }
+
+func TestSupervisorHTTPVersionIsExplicitAndSourceScoped(t *testing.T) {
+	r, views := fixture()
+	r.config.Sources = []Source{{ID: "source-a", SupervisorHTTPVersion: "2"}, {ID: "source-b"}}
+	other := *views["source-a"]
+	other.Routes = append([]openshell.DiscoveredServiceRoute(nil), other.Routes...)
+	other.Routes[0].Hostname = "other.example.com"
+	views["source-b"] = &other
+	check := func(wantHTTP2 bool) {
+		t.Helper()
+		mustReconcile(t, r, views)
+		for _, item := range desiredInstallations(views, time.Now()) {
+			name := objectName(r.config.ControllerID, item)
+			for _, gvr := range []schema.GroupVersionResource{services, slices} {
+				object, err := r.client.Resource(gvr).Namespace(r.config.Namespace).Get(context.Background(), name, metav1.GetOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				path := []string{"ports"}
+				if gvr == services {
+					path = []string{"spec", "ports"}
+				}
+				ports, _, _ := unstructured.NestedSlice(object.Object, path...)
+				protocol, exists := ports[0].(map[string]any)["appProtocol"]
+				if wantHTTP2 && item.source == "source-a" {
+					if protocol != "kubernetes.io/h2c" {
+						t.Fatalf("HTTP/2 missing for %s: %v", gvr.Resource, ports)
+					}
+				} else if exists {
+					t.Fatalf("unexpected protocol override for %s: %v", item.source, ports)
+				}
+			}
+			policy, err := r.client.Resource(backendTLSPolicies).Namespace(r.config.Namespace).Get(context.Background(), name, metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			host, _, _ := unstructured.NestedString(policy.Object, "spec", "validation", "hostname")
+			refs, _, _ := unstructured.NestedSlice(policy.Object, "spec", "validation", "caCertificateRefs")
+			if host != item.route.Hostname || refs[0].(map[string]any)["name"] != r.config.BackendCAConfigMap {
+				t.Fatalf("HTTP version changed TLS verification: %v", policy.Object)
+			}
+			route, err := r.client.Resource(httpRoutes).Namespace(r.config.Namespace).Get(context.Background(), name, metav1.GetOptions{})
+			if err != nil || route.GetKind() != "HTTPRoute" {
+				t.Fatalf("HTTPRoute missing: %v", err)
+			}
+		}
+	}
+	check(true)
+	r.config.Sources[0].SupervisorHTTPVersion = "1.1"
+	check(false)
+	r.config.Sources[0].SupervisorHTTPVersion = ""
+	check(false)
+}
+
+func TestControllerValidatesSupervisorHTTPVersion(t *testing.T) {
+	r, _ := fixture()
+	r.config.Sources = []Source{{ID: "primary", Endpoint: "https://gateway.example.com", Workspace: "default"}}
+	path := filepath.Join(t.TempDir(), "config.json")
+	for _, version := range []string{"", "1.1", "2", "h2", "3"} {
+		r.config.Sources[0].SupervisorHTTPVersion = version
+		data, err := json.Marshal(r.config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		_, err = readConfig(path)
+		valid := version == "" || version == "1.1" || version == "2"
+		if (err == nil) != valid {
+			t.Fatalf("HTTP version %q: %v", version, err)
+		}
+	}
+}

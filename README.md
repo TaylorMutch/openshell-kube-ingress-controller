@@ -24,26 +24,19 @@ not TLSRoutes.
 
 ## Local setup
 
-Requires Go 1.25.13 or newer. Discovery support is currently unreleased in the Go
-SDK. The module records the released baseline `v0.1.7`; building this POC requires
-the local SDK checkout with its discovery changes until they are published.
-No SDK code is vendored into this repository.
-
-From this checkout, create an ignored local workspace:
+Requires Go 1.26 or newer. The module uses the published
+[`github.com/ai-openshell/sdk-go v0.1.10`](https://github.com/ai-openshell/sdk-go/releases/tag/v0.1.10),
+including its separate `ServiceDiscovery` client. No local SDK checkout or Go
+workspace is required.
 
 ```shell
-go work init .
-go work edit -replace github.com/ai-openshell/sdk-go="$HOME/Projects/ai-openshell/sdk-go"
 make check
 make build
 ```
 
-If `go.work` already exists, run only `go work edit` to update the SDK location.
-The local SDK must provide `client.ServiceRoutes().Snapshot/Watch` backed by the
-separate `ServiceDiscovery` service and its matching generated bindings. The
-workspace and developer paths are ignored by Git. Building without that
-workspace is deferred until the SDK dependency can be updated to a discovery
-release.
+For SDK development, an ignored local `go.work` can override the module with a
+checkout of [ai-openshell/sdk-go](https://github.com/ai-openshell/sdk-go). Remove
+any earlier local override when validating the published dependency.
 
 Run locally with Kubernetes credentials:
 
@@ -69,6 +62,7 @@ Edit [config.example.json](config.example.json) or the ConfigMap in
 | `sources[].id` | Stable identity for a discovery source |
 | `sources[].endpoint` | OpenShell gateway HTTPS discovery endpoint |
 | `sources[].workspace` | Explicit workspace for that source |
+| `sources[].supervisorHTTPVersion` | Optional Gateway-to-supervisor HTTP version: `1.1` (default) or `2` |
 | `sources[].caFile` | CA trust for discovery API TLS |
 | `sources[].certFile`, `sources[].keyFile` | Client certificate and key for discovery authorization |
 | `sources[].tokenFile` | Alternative workspace-authorized bearer token file |
@@ -82,7 +76,7 @@ This POC does not request the all-workspaces selector.
 Enable the supervisor app listener and configure its application domain/public
 URL on OpenShell. Service discovery requires the app listener. Gateway-mediated
 application routing can independently be disabled with
-`[openshell.gateway].service_routing_enabled = false`; the controller does not
+`[openshell.gateway].enable_gateway_service_routing = false`; the controller does not
 rely on gateway URLs or gateway application forwarding. Application authentication
 belongs to the ingress provider/application.
 
@@ -94,7 +88,7 @@ Gateway example using HTTPS termination and a wildcard certificate. Align its
 hostname with the OpenShell application domain and configure DNS separately.
 The controller may instead attach to an independently managed Gateway.
 
-Build a Linux image from the same local Go workspace:
+Build a Linux image from this checkout:
 
 ```shell
 make image IMAGE=openshell/kube-ingress-controller:poc GOARCH=amd64
@@ -134,6 +128,32 @@ BackendTLSPolicy validates supervisor TLS using the exact discovered hostname as
 SNI. The Gateway preserves the HTTP Host; there is no hostname rewrite, plaintext
 fallback, or headless Service. Public traffic bypasses the OpenShell gateway and
 optional sandbox proxy.
+
+## HTTP/2 and native gRPC
+
+Set `supervisorHTTPVersion` to `"2"` on a discovery source when its services need
+HTTP/2 between the Kubernetes Gateway and supervisor. The controller sets
+`appProtocol: kubernetes.io/h2c` on that source's Services and EndpointSlices to
+select HTTP/2 framing. BackendTLSPolicy remains attached and verifies the
+supervisor certificate and discovered SNI; this option does not enable plaintext
+backend connections. Use a Gateway implementation supporting this combination,
+such as Envoy Gateway.
+
+Omission or `"1.1"` preserves the existing backend protocol selection. The option
+applies to every service from that source. Keep WebSocket sources on HTTP/1.1:
+the supervisor supports WebSocket upgrades on HTTP/1.1, not HTTP/2 CONNECT.
+HTTP/2 frontends can still reach ordinary HTTP/1.1 sandbox services through the
+supervisor's protocol conversion.
+
+Declare a native gRPC sandbox service:
+
+```shell
+openshell service expose demo 50051 agent --backend-http-version 2
+```
+
+That declaration controls the supervisor-to-sandbox connection;
+`supervisorHTTPVersion` configures the Gateway-to-supervisor hop. HTTPRoutes and the existing discovery API remain in use. Live gRPC routing
+through the selected Gateway implementation needs validation before deployment.
 
 ## Validation and POC limits
 

@@ -25,13 +25,14 @@ type Config struct {
 	Sources            []Source `json:"sources"`
 }
 type Source struct {
-	ID        string `json:"id"`
-	Endpoint  string `json:"endpoint"`
-	Workspace string `json:"workspace"`
-	CAFile    string `json:"caFile"`
-	CertFile  string `json:"certFile"`
-	KeyFile   string `json:"keyFile"`
-	TokenFile string `json:"tokenFile"`
+	SupervisorHTTPVersion string `json:"supervisorHTTPVersion,omitempty"`
+	ID                    string `json:"id"`
+	Endpoint              string `json:"endpoint"`
+	Workspace             string `json:"workspace"`
+	CAFile                string `json:"caFile"`
+	CertFile              string `json:"certFile"`
+	KeyFile               string `json:"keyFile"`
+	TokenFile             string `json:"tokenFile"`
 }
 
 func readConfig(path string) (Config, error) {
@@ -58,6 +59,9 @@ func readConfig(path string) (Config, error) {
 	}
 	seen := map[string]bool{}
 	for _, source := range config.Sources {
+		if source.SupervisorHTTPVersion != "" && source.SupervisorHTTPVersion != "1.1" && source.SupervisorHTTPVersion != "2" {
+			return config, fmt.Errorf("supervisorHTTPVersion must be 1.1 or 2")
+		}
 		endpoint, e := url.Parse(source.Endpoint)
 		if e != nil || endpoint.Scheme != "https" || endpoint.Host == "" || endpoint.User != nil || endpoint.Path != "" && endpoint.Path != "/" || endpoint.RawQuery != "" || endpoint.Fragment != "" || !labelPattern.MatchString(source.ID) || source.Workspace == "" || seen[source.ID] || (source.CertFile == "") != (source.KeyFile == "") {
 			return config, fmt.Errorf("invalid or duplicate discovery source")
