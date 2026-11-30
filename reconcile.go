@@ -95,8 +95,18 @@ func (r *reconciler) objects(item installation) map[schema.GroupVersionResource]
 	if net.ParseIP(item.route.Endpoint.Host).To4() != nil {
 		addressType = "IPv4"
 	}
-	service := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Service", "metadata": metadata(), "spec": map[string]any{"type": "ClusterIP", "ports": []any{map[string]any{"name": "app", "protocol": "TCP", "port": int64(8443), "targetPort": int64(8443)}}}}}
-	endpoints := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "discovery.k8s.io/v1", "kind": "EndpointSlice", "metadata": metadata(), "addressType": addressType, "ports": []any{map[string]any{"name": "app", "protocol": "TCP", "port": int64(item.route.Endpoint.Port)}}, "endpoints": []any{map[string]any{"addresses": []any{item.route.Endpoint.Host}, "conditions": map[string]any{"ready": true}}}}}
+	servicePort := map[string]any{"name": "app", "protocol": "TCP", "port": int64(8443), "targetPort": int64(8443)}
+	endpointPort := map[string]any{"name": "app", "protocol": "TCP", "port": int64(item.route.Endpoint.Port)}
+	for _, source := range r.config.Sources {
+		if source.ID == item.source && source.SupervisorHTTPVersion == "2" {
+			// Select HTTP/2 framing; BackendTLSPolicy still requires verified TLS.
+			servicePort["appProtocol"] = "kubernetes.io/h2c"
+			endpointPort["appProtocol"] = "kubernetes.io/h2c"
+			break
+		}
+	}
+	service := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Service", "metadata": metadata(), "spec": map[string]any{"type": "ClusterIP", "ports": []any{servicePort}}}}
+	endpoints := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "discovery.k8s.io/v1", "kind": "EndpointSlice", "metadata": metadata(), "addressType": addressType, "ports": []any{endpointPort}, "endpoints": []any{map[string]any{"addresses": []any{item.route.Endpoint.Host}, "conditions": map[string]any{"ready": true}}}}}
 	labels := endpoints.GetLabels()
 	labels["kubernetes.io/service-name"] = name
 	labels["endpointslice.kubernetes.io/managed-by"] = manager
